@@ -1,119 +1,64 @@
-
 import Joi from "joi";
-import fs from "fs";
 
-// Read allowed domains from the text file.
-const allowlist = fs.readFileSync("./allowList.txt", "utf8")
-  .split(/\r?\n/)
-  .map((entry) => entry.trim().toLowerCase())
-  .filter(Boolean);
+// This file only checks the shape of the request body: are email and password
+// present, and are they well formed? Whether the email's domain is allowed is
+// decided by the next middleware, emailDomainGuard in email_validaiton.js.
 
-// Separate normal and wildcard domains.
-const normal_allowlist = allowlist.filter(
-  (rule) => !rule.startsWith("*.")
-);
+const MAX_EMAIL_LENGTH = 254;
+const MIN_PASSWORD_LENGTH = 8;
+const MAX_PASSWORD_LENGTH = 128;
 
-// Remove *. from wildcard domains.
-const special_allowlist = allowlist
-  .filter((rule) => rule.startsWith("*."))
-  .map((rule) => rule.slice(2));
-
-
-// Extract domain from email.
-const getDomain = (email) => {
-  if (typeof email !== "string") return null;
-
-  const parts = email.trim().toLowerCase().split("@");
-
-  if (parts.length !== 2) return null;
-
-  return parts[1];
-};
-
-
-// Check whether the email domain is allowed.
-const isAllowedDomain = (email) => {
-  const domain = getDomain(email);
-
-  if (!domain) return false;
-
-  // Check exact domain.
-  if (normal_allowlist.includes(domain)) {
-    return true;
-  }
-
-  // Check wildcard domain.
-  return special_allowlist.some((rule) => {
-    return domain.endsWith("." + rule);
-  });
-};
-
-
-// Joi signup validation schema.
+// Local part, then the last @, then some text for the domain.
+// The local part is either plain (john.doe+tag) or quoted ("john@doe"), and only
+// a quoted one may contain @. Joi's own email() rule rejects the quoted form.
+const EMAIL_PATTERN =
+  /^(?:[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*|"(?:[^"\\\r\n]|\\[\x20-\x7E])*")@[^\s@]+$/;
 
 const signupSchema = Joi.object({
   email: Joi.string()
-    .trim()
+    .trim() // Spaces around the address are removed, not rejected.
+    .max(MAX_EMAIL_LENGTH)
+    .pattern(EMAIL_PATTERN)
     .required()
-    .custom((value, helpers) => {
+    .messages({
+      "any.required": "Email is required.",
+      "string.base": "Email must be text.",
+      "string.empty": "Email is required.",
+      "string.max": `Email must be at most ${MAX_EMAIL_LENGTH} characters.`,
+      "string.pattern.base": "Enter a valid email address, for example name@gmail.com."
+    }),
 
-      // Check whether @ is present.
-      if (value.includes("@")) {
-
-        // Normal email validation.
-        const parts = value.split("@");
-
-        if (parts.length !== 2 || !parts[0] || !parts[1]) {
-          return helpers.message("Please enter a valid email address.");
-        }
-
-        // Check allowed email domain.
-        if (!isAllowedDomain(value)) {
-          return helpers.message("This email domain is not allowed.");
-        }
-
-        return value;
-      }
-
-      // Special domain validation without @.
-      const domain = value.toLowerCase();
-
-      const isSpecialDomain = special_allowlist.some((rule) => {
-        return domain.endsWith("." + rule);
-      });
-
-      if (isSpecialDomain) {
-        return value;
-      }
-
-      return helpers.message("Invalid email or domain.");
-    }, "Email validation")
-}).required();
+  // Not trimmed: spaces can be a deliberate part of a password.
+  password: Joi.string()
+    .min(MIN_PASSWORD_LENGTH)
+    .max(MAX_PASSWORD_LENGTH)
+    .required()
+    .messages({
+      "any.required": "Password is required.",
+      "string.base": "Password must be text.",
+      "string.empty": "Password is required.",
+      "string.min": `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`,
+      "string.max": `Password must be at most ${MAX_PASSWORD_LENGTH} characters.`
+    })
+})
+  .required()
+  .messages({
+    "any.required": "Send a JSON body with email and password.",
+    "object.base": "Send a JSON body with email and password.",
+    "object.unknown": "Only email and password are accepted."
+  });
 
 // Express middleware.
 export const validateSignup = (req, res, next) => {
-  try {
-    const { error, value } = signupSchema.validate(req.body, {
-      abortEarly: false
-    });
+  const { error, value } = signupSchema.validate(req.body);
 
-    if (error) {
-      return res.status(400).json({
-        code: "INVALID_REQUEST",
-        message: error.details[0].message
-      });
-    }
-
-    req.body = value;
-
-    return next();
-
-  } catch (error) {
-    console.error("Validation error:", error);
-
-    return res.status(500).json({
-      code: "INTERNAL_SERVER_ERROR",
-      message: "Something went wrong."
+  if (error) {
+    return res.status(400).json({
+      code: "INVALID_REQUEST",
+      message: error.details[0].message
     });
   }
+
+  req.body = value; // Pass on the cleaned body (email is trimmed).
+  return next();
 };
